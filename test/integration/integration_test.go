@@ -17,7 +17,7 @@ func TestNetwork(t *testing.T) {
 	name := "it-" + strings.ToLower(random.UniqueId())
 
 	opts := terraform.WithDefaultRetryableErrors(t, &terraform.Options{
-		TerraformDir: "../../examples/basic",
+		TerraformDir: "../../example",
 
 		Vars: map[string]interface{}{
 			"project_id": "pinnacles-data-center",
