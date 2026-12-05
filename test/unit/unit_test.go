@@ -3,78 +3,58 @@
 package unit
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/gruntwork-io/terratest/modules/random"
 	"github.com/gruntwork-io/terratest/modules/terraform"
-	"github.com/stretchr/testify/require"
+	test_structure "github.com/gruntwork-io/terratest/modules/test-structure"
+	"github.com/stretchr/testify/assert"
 )
 
-func TestBasicNetworkPlan(t *testing.T) {
+const vpcAddr = "module.vpc.google_compute_network.vpc[0]"
+
+func TestNetworkPlan(t *testing.T) {
 	t.Parallel()
 
-	// 1. Read project ID from environment
-	project := strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_PROJECT"))
-	require.NotEmpty(t, project, "GOOGLE_CLOUD_PROJECT environment variable is required")
-
-	// 2. Read region from environment; use default if not provided
-	region := strings.TrimSpace(os.Getenv("GOOGLE_REGION"))
-	if region == "" {
-		region = "asia-northeast1"
+	cases := []struct {
+		name        string
+		vars        map[string]interface{}
+		wantRouting string
+		wantMtu     float64
+	}{
+		{"defaults", map[string]interface{}{}, "REGIONAL", 1460},
+		{"global-1500", map[string]interface{}{"routing_mode": "GLOBAL", "mtu": 1500}, "GLOBAL", 1500},
 	}
 
-	// 3. Generate unique name for this test
-	name := "ut-" + strings.ToLower(random.UniqueId())
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-	// 4. Configure Terraform
-	opts := terraform.WithDefaultRetryableErrors(t, &terraform.Options{
-		TerraformDir: "../../example",
+			// copy fixture so parallel plans don't share .terraform dirs
+			dir := test_structure.CopyTerraformFolderToTemp(t, "../..", "examples/basic")
 
-		Vars: map[string]interface{}{
-			"project_id": project,
-			"region":     region,
-			"name":       name,
-		},
-
-		PlanFilePath: filepath.Join(t.TempDir(), "plan.out"),
-	})
-
-	// 5. Run Terraform Init and Plan only
-	// No actual GCP resources will be created
-	plan := terraform.InitAndPlanAndShowWithStruct(t, opts)
-
-	// 6. Verify planned resources
-	networkCount := 0
-	networkNames := []string{}
-
-	for _, resource := range plan.ResourcePlannedValuesMap {
-		if resource.Type == "google_compute_network" {
-			networkCount++
-
-			if v, ok := resource.AttributeValues["name"].(string); ok {
-				networkNames = append(networkNames, v)
+			vars := map[string]interface{}{
+				"project_id": "dummy-project-id",
+				"region":     "asia-northeast1",
+				// GCE names must be lowercase; random.UniqueId() can contain capitals
+				"name": "ut-" + strings.ToLower(random.UniqueId()),
+			}
+			for k, v := range tc.vars {
+				vars[k] = v
 			}
 
-			// Optional: custom-mode VPC check (uncomment if your module sets this)
-			// require.Equal(t, false, resource.AttributeValues["auto_create_subnetworks"],
-			// 	"VPC should be custom mode (auto_create_subnetworks = false)")
-		}
+			opts := &terraform.Options{TerraformDir: dir, Vars: vars, PlanFilePath: "tf.plan"}
+			plan := terraform.InitAndPlanAndShowWithStruct(t, opts)
+
+			terraform.RequirePlannedValuesMapKeyExists(t, plan, vpcAddr)
+			vpc := plan.ResourcePlannedValuesMap[vpcAddr]
+
+			assert.Equal(t, tc.wantRouting, vpc.AttributeValues["routing_mode"])
+			assert.EqualValues(t, tc.wantMtu, vpc.AttributeValues["mtu"])
+			assert.Equal(t, false, vpc.AttributeValues["auto_create_subnetworks"])
+			assert.Equal(t, true, vpc.AttributeValues["delete_default_routes_on_create"])
+		})
 	}
-
-	t.Logf("Project: %s", project)
-	t.Logf("Region: %s", region)
-	t.Logf("Test network name: %s", name)
-	t.Logf("Planned network count: %d", networkCount)
-	t.Logf("Planned network names: %v", networkNames)
-
-	// 7. Assert that at least one network is planned
-	require.Greater(
-		t,
-		networkCount,
-		0,
-		"Terraform plan should contain at least one google_compute_network",
-	)
 }
