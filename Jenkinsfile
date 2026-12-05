@@ -13,5 +13,9 @@ terratestPipeline(
     podTemplate               : 'terratest',
     slackChannel              : '#infra-ci',
 
-    e2eJob                    : 'slovink/terraform-google-e2e/main'
+    // E2E stage: runs test/e2e (when it exists) on release tags and nightly
+    e2eTimeoutMin             : 30
+
+    // External full-stack E2E job, triggered after a release-tag build. Off until that job exists:
+    // add a comma above and: e2eJob : 'slovink/terraform-google-e2e/main'
 )
