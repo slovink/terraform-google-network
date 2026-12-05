@@ -15,3 +15,4 @@ module "vpc" {
 output "vpc_name" { value = module.vpc.vpc_name }
 output "vpc_id" { value = module.vpc.vpc_id }
 output "self_link" { value = module.vpc.self_link }
+output "labels" { value = module.vpc.labels }

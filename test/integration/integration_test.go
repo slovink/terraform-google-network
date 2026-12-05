@@ -14,6 +14,7 @@ import (
 	"github.com/gruntwork-io/terratest/modules/terraform"
 	test_structure "github.com/gruntwork-io/terratest/modules/test-structure"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // Stages: deploy -> validate -> teardown. To iterate locally while keeping the VPC up:
@@ -23,6 +24,15 @@ import (
 //	SKIP_deploy=true SKIP_validate=true go test ...   # destroy when done
 //
 // The env var suffix must match the stage name exactly (lowercase).
+//
+// What this test checks:
+//   - outputs are populated and well-formed (name, id, self_link)
+//   - real resource properties match inputs (gcloud, not Terraform state)
+//   - idempotency: re-plan after apply is empty
+//   - clean destroy: destroy succeeds and the network is really gone
+//   - labels computed by the module (managedby, environment, terratest=true).
+//     google_compute_network has no labels field in the GCP API, so these are
+//     checked on the module's `labels` output, not on the real network.
 func TestNetworkIntegration(t *testing.T) {
 	t.Parallel()
 
@@ -39,7 +49,15 @@ func TestNetworkIntegration(t *testing.T) {
 	name := fmt.Sprintf("it-net-%s", strings.ToLower(random.UniqueId()))
 
 	defer test_structure.RunTestStage(t, "teardown", func() {
-		terraform.Destroy(t, test_structure.LoadTerraformOptions(t, dir))
+		opts := test_structure.LoadTerraformOptions(t, dir)
+		vpcName := terraform.Output(t, opts, "vpc_name")
+
+		// Fails the test on dependency-ordering or deletion-protection errors.
+		terraform.Destroy(t, opts)
+
+		// Destroy returning 0 is not enough: confirm the network is really gone.
+		_, err := shell.RunCommandAndGetStdOutE(t, networkDescribe(vpcName, opts.Vars["project_id"].(string), "value(name)"))
+		assert.Error(t, err, "network %s still exists after destroy", vpcName)
 	})
 
 	test_structure.RunTestStage(t, "deploy", func() {
@@ -58,24 +76,48 @@ func TestNetworkIntegration(t *testing.T) {
 	})
 
 	test_structure.RunTestStage(t, "validate", func() {
+		// Read inputs back from the saved options: when deploy is skipped,
+		// `name` above is a fresh random value, not the one that was deployed.
 		opts := test_structure.LoadTerraformOptions(t, dir)
 		projectID := opts.Vars["project_id"].(string)
+		name := opts.Vars["name"].(string)
 
+		// 1. Outputs populated and well-formed.
+		// Labels module builds the id as "<name>-<environment>", the module appends "-vpc".
 		vpcName := terraform.Output(t, opts, "vpc_name")
-		assert.Contains(t, terraform.Output(t, opts, "self_link"), vpcName)
+		vpcID := terraform.Output(t, opts, "vpc_id")
+		selfLink := terraform.Output(t, opts, "self_link")
 
-		// verify against the real API, not just Terraform state.
+		require.Equal(t, name+"-test-vpc", vpcName)
+		assert.Equal(t, fmt.Sprintf("projects/%s/global/networks/%s", projectID, vpcName), vpcID)
+		assert.Equal(t,
+			fmt.Sprintf("https://www.googleapis.com/compute/v1/projects/%s/global/networks/%s", projectID, vpcName),
+			selfLink)
+
+		// 2. Real resource properties match inputs (API, not state).
 		// Stdout only: gcloud prints update notices/warnings on stderr.
-		out := shell.RunCommandAndGetStdOut(t, shell.Command{
-			Command: "gcloud",
-			Args: []string{"compute", "networks", "describe", vpcName,
-				"--project", projectID,
-				"--format=value(routingConfig.routingMode,mtu,autoCreateSubnetworks)"},
-		})
+		out := shell.RunCommandAndGetStdOut(t, networkDescribe(vpcName, projectID,
+			"value(routingConfig.routingMode,mtu,autoCreateSubnetworks)"))
 		assert.Equal(t, "GLOBAL\t1500\tFalse", strings.TrimSpace(out))
 
-		// idempotency: a second plan must show no changes
+		// 3. Idempotency: a second plan must show no changes (exit 2 = changes).
 		exit := terraform.PlanExitCode(t, opts)
 		assert.Equal(t, 0, exit, "re-plan after apply should be empty")
+
+		// 5. Labels computed by the module.
+		labels := terraform.OutputMap(t, opts, "labels")
+		assert.Equal(t, "test", labels["Environment"])
+		assert.Equal(t, "contact@slovink.com", labels["Managedby"])
+		assert.Equal(t, "true", labels["terratest"])
+		assert.Equal(t, name+"-test", labels["Name"])
 	})
+}
+
+func networkDescribe(vpcName, projectID, format string) shell.Command {
+	return shell.Command{
+		Command: "gcloud",
+		Args: []string{"compute", "networks", "describe", vpcName,
+			"--project", projectID,
+			"--format=" + format},
+	}
 }
