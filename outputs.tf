@@ -23,3 +23,8 @@ output "vpc_name" {
   value       = join("", google_compute_network.vpc[*].name)
   description = "The outputs of the created VPC Name."
 }
+
+output "labels" {
+  value       = module.labels.tags
+  description = "Label/tag map from the labels module. Not applied to the VPC itself: google_compute_network does not support labels."
+}
